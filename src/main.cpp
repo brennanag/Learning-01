@@ -74,6 +74,7 @@ String getScheduleString();
 void debugPrintSchedule();
 void initTime();
 void printCurrentTime();
+void syncTimeDaily();
 
 
 // Motor and sound control pins
@@ -92,7 +93,9 @@ time_t motorStartTime = 0;
 time_t soundStartTime = 0;
 unsigned long lastButtonPress = 0;
 const unsigned long debounceDelay = 200;
-unsigned long runDuration = 5000;  // Default run duration in ms
+unsigned long runDuration = 5;  // seconds
+time_t lastNTPSyncTime = 0;
+const time_t SYNC_INTERVAL = 86400; // 24 hours in seconds
 
 // Feeding schedule
 struct FeedEvent {
@@ -175,8 +178,17 @@ const char index_html[] = R"rawliteral(
     </div>
     <button onclick="saveSettings()">Save Settings</button>
     <button onclick="calculateSchedule()">Calculate Schedule</button>
-    <button onclick="manualFeed()">Manual Feed Now</button>
-  </div>
+    </div>
+    <div>
+     <h2>Manual Sound</h2>
+      <button onclick="manualSound()">Play Sound Now</button>
+    </div>
+    <div>
+      <h2>Manual Feed</h2>
+      <label>Duration (seconds): </label>
+      <input type="number" id="manualFeedDuration" value="5" min="1" max="60">
+      <button onclick="manualFeed()">Run Motor</button>
+    </div>
   
   <div>
     <h2>Feeding Schedule</h2>
@@ -230,13 +242,37 @@ const char index_html[] = R"rawliteral(
         });
     }
     
-    function manualFeed() {
-      if(confirm('Run motor for 5 seconds now?')) {
-        fetch('/manualfeed?seconds=5')
+    function manualSound() {
+      if(confirm('Play sound for 3 seconds?')) {
+        fetch('/manualsound?seconds=3')
           .then(response => response.text())
-          .then(data => alert(data));
+          .then(data => {
+            alert(data);
+            document.getElementById("soundStatus").textContent = "PLAYING";
+            setTimeout(() => {
+              document.getElementById("soundStatus").textContent = "STOPPED";
+            }, 3000);
+          });
       }
     }
+
+
+  function manualFeed() {
+    const duration = document.getElementById("manualFeedDuration").value;
+    if (confirm('Run motor for ' + duration + ' seconds now?')) {
+      fetch('/manualfeed?seconds=' + duration)
+        .then(response => response.text())
+        .then(data => {
+          alert('Motor running for ' + duration + ' seconds!');
+          // Optional: Update UI to show motor is active
+          document.getElementById("motorStatus").textContent = "RUNNING";
+          setTimeout(() => {
+            document.getElementById("motorStatus").textContent = "STOPPED";
+          }, duration * 1000);
+        })
+        .catch(error => alert("Error: " + error));
+    }
+  }
     
     function toggleSystem() {
       fetch('/togglesystem')
@@ -265,7 +301,7 @@ const char index_html[] = R"rawliteral(
 )rawliteral";
 
 
-String logData;
+// String logData;  // inactivated to reduce the possiblity of memory overload
 
 void printCurrentTime() {
   time_t now;
@@ -300,16 +336,22 @@ String processor(const String& var) {
   else if(var == "SYSTEMSTATUS") return systemEnabled ? "ENABLED" : "DISABLED";
   else if(var == "MOTORSTATUS") return motorRunning ? "RUNNING" : "STOPPED";
   else if(var == "SOUNDSTATUS") return soundPlaying ? "PLAYING" : "STOPPED";
-  else if(var == "DOOROPENTIME") {
-    char buf[6];
-    sprintf(buf, "%02d:%02d", hour(doorOpenTime), minute(doorOpenTime));
-    return String(buf);
-  }
-  else if(var == "DOORCLOSETIME") {
-    char buf[6];
-    sprintf(buf, "%02d:%02d", hour(doorCloseTime), minute(doorCloseTime));
-    return String(buf);
-  }
+else if(var == "DOOROPENTIME") {
+  struct tm tm = {0};
+  tm.tm_hour = doorOpenTime / 3600;
+  tm.tm_min = (doorOpenTime % 3600) / 60;
+  char buf[6];
+  strftime(buf, sizeof(buf), "%H:%M", &tm);
+  return String(buf);
+}
+else if(var == "DOORCLOSETIME") {
+  struct tm tm = {0};
+  tm.tm_hour = doorCloseTime / 3600;
+  tm.tm_min = (doorCloseTime % 3600) / 60;
+  char buf[6];
+  strftime(buf, sizeof(buf), "%H:%M", &tm);
+  return String(buf);
+}
   else if(var == "TOTALFEEDSECONDS") return String(totalFeedSeconds);
   else if(var == "SMALLFEEDSECONDS") return String(smallFeedSeconds);
   else if(var == "NUMSMALLFEEDINGS") return String(numSmallFeedings);
@@ -318,20 +360,26 @@ String processor(const String& var) {
   else if(var == "SYSTEMTOGGLE") return systemEnabled ? "Disable System" : "Enable System";
   return String();
 }
+// removed old logEvent function to prevent memory overload
+// void logEvent(const String& message) {
+//   time_t now;
+//   time(&now); // Get current time using standard time functions
+  
+//   String timestamp = "[" + getTimeString(now) + "] ";
+//   logData = timestamp + message + "\n" + logData;
+  
+//   if (logData.length() > 2000) {
+//     logData = logData.substring(0, 2000);
+//   }
+//   Serial.println(message);
+// }
 
 void logEvent(const String& message) {
   time_t now;
-  time(&now); // Get current time using standard time functions
-  
+  time(&now);
   String timestamp = "[" + getTimeString(now) + "] ";
-  logData = timestamp + message + "\n" + logData;
-  
-  if (logData.length() > 2000) {
-    logData = logData.substring(0, 2000);
-  }
-  Serial.println(message);
+  Serial.println(timestamp + message); // Print directly to Serial
 }
-
 String getTimeString(time_t t) {
   struct tm *tm = localtime(&t); // Auto-adjusts for TZ/DST
   char buf[20];
@@ -365,61 +413,66 @@ void calculateFeedSchedule() {
   // Clear existing schedule
   memset(feedSchedule, 0, sizeof(feedSchedule));
 
-  // Get today's date at midnight (UTC)
+  // Get today's date at midnight (LOCAL time)
   time_t now;
-  time(&now); // Gets current time (auto-adjusted for TZ/DST)
-  time_t midnight = now - (now % 86400); // Rounds down to midnight
+  time(&now);
+  struct tm *tm = localtime(&now);
+  tm->tm_hour = 0; tm->tm_min = 0; tm->tm_sec = 0;
+  time_t midnight = mktime(tm); // Midnight in local time (as UTC timestamp)
 
-  // Convert door times from "time-of-day" to full timestamps (today + time)
+  // Convert door times (seconds-since-midnight) to full timestamps
+  // SUBTRACT the lead time (minutesBeforeDoor converted to seconds)
   time_t morningStart = midnight + doorOpenTime - (minutesBeforeDoor * 60);
   time_t eveningStart = midnight + doorCloseTime - (minutesBeforeDoor * 60);
 
   unsigned long remainingSeconds = totalFeedSeconds;
   
-  // Create morning feed events
+  // Create morning feed events (before door opening)
   for (int i = 0; i < numSmallFeedings && remainingSeconds > 0; i++) {
-    feedSchedule[i].triggerTime = morningStart + (i * 60); // One minute apart
+    feedSchedule[i].triggerTime = morningStart + (i * 60); // Space feedings 1 minute apart
     feedSchedule[i].soundDuration = soundBeforeMotor;
     
-    if (i == numSmallFeedings - 1) {
-      feedSchedule[i].motorDuration = remainingSeconds;
-      remainingSeconds = 0;
-    } else {
-      feedSchedule[i].motorDuration = smallFeedSeconds;
-      remainingSeconds -= smallFeedSeconds;
-    }
+    // Last feeding gets remaining seconds
+    feedSchedule[i].motorDuration = (i == numSmallFeedings - 1) 
+      ? remainingSeconds 
+      : smallFeedSeconds;
+    
+    remainingSeconds -= feedSchedule[i].motorDuration;
   }
   
-  // Create evening feed events
+  // Reset for evening feedings (before door closing)
   remainingSeconds = totalFeedSeconds;
   for (int i = numSmallFeedings; i < numSmallFeedings*2 && remainingSeconds > 0; i++) {
     feedSchedule[i].triggerTime = eveningStart + ((i-numSmallFeedings) * 60);
     feedSchedule[i].soundDuration = soundBeforeMotor;
     
-    if (i == numSmallFeedings*2 - 1) {
-      feedSchedule[i].motorDuration = remainingSeconds;
-      remainingSeconds = 0;
-    } else {
-      feedSchedule[i].motorDuration = smallFeedSeconds;
-      remainingSeconds -= smallFeedSeconds;
-    }
+    // Last feeding gets remaining seconds
+    feedSchedule[i].motorDuration = (i == numSmallFeedings*2 - 1) 
+      ? remainingSeconds 
+      : smallFeedSeconds;
+    
+    remainingSeconds -= feedSchedule[i].motorDuration;
   }
 
-  // DEBUG: Print the calculated schedule
-  Serial.println("\n--- Calculated Schedule ---");
+  // Debug output
+  Serial.println("\n--- Corrected Schedule ---");
+  Serial.printf("Door Open:  %s (Feedings start at %s)\n",
+    getTimeString(midnight + doorOpenTime).c_str(),
+    getTimeString(morningStart).c_str());
+    
+  Serial.printf("Door Close: %s (Feedings start at %s)\n",
+    getTimeString(midnight + doorCloseTime).c_str(),
+    getTimeString(eveningStart).c_str());
+
   for (int i = 0; i < MAX_EVENTS; i++) {
     if (feedSchedule[i].triggerTime != 0) {
-      Serial.printf(
-        "Event %02d: Time=%s | Sound=%ds | Motor=%ds\n",
+      Serial.printf("Event %02d: %s | Sound:%ds | Motor:%ds\n",
         i,
         getTimeString(feedSchedule[i].triggerTime).c_str(),
         feedSchedule[i].soundDuration,
-        feedSchedule[i].motorDuration
-      );
+        feedSchedule[i].motorDuration);
     }
   }
-  
-  logEvent("Calculated new feeding schedule");
 }
 
 void debugPrintSchedule() {
@@ -434,12 +487,27 @@ void debugPrintSchedule() {
   }
 }
 
+void syncTimeDaily() {
+  time_t now;
+  time(&now);
+  
+  if ((now - lastNTPSyncTime >= SYNC_INTERVAL) || (now < 100000)) {
+    configTime(0, 0, "pool.ntp.org");
+    setenv("TZ", TZ_INFO, 1);
+    tzset();
+    
+    if(time(&now) && now > 100000) {
+      lastNTPSyncTime = now;
+      Serial.println("NTP sync successful");
+    }
+  }
+}
+
 void checkSchedule() {
   time_t now;
-  time(&now); // Gets current time (auto-adjusted for TZ/DST)
+  time(&now); // Get current time
   
-  // logEvent("Current Event #" + String(currentEvent));
-  // Check if we should start a new event
+  // Check for new events
   if (currentEvent == -1) {
     for (int i = 0; i < MAX_EVENTS; i++) {
       if (feedSchedule[i].triggerTime != 0 && 
@@ -448,32 +516,28 @@ void checkSchedule() {
         currentEvent = i;
         feedSchedule[i].completed = true;
         startSound();
-        soundStartTime = now;
-        logEvent("Starting event " + String(i) + " - Sound first");
+        time(&soundStartTime);
+        logEvent("Starting event " + String(i));
         break;
       }
     }
   }
   
   // Handle current event
-  if (currentEvent >= 0 && currentEvent < MAX_EVENTS) {
+  if (currentEvent >= 0) {
     FeedEvent &event = feedSchedule[currentEvent];
     
-    // If sound is playing and time to start motor
-    if (soundPlaying && now - soundStartTime >= event.soundDuration) {
+    // Sound duration check (time_t comparison)
+    if (soundPlaying && (now - soundStartTime) >= event.soundDuration) {
       stopSound();
       startMotor();
-      motorStartTime = now;
-      logEvent("Starting motor for event " + String(currentEvent));
+      time(&motorStartTime);
     }
     
-    // If motor is running and time to stop
-    if (motorRunning && now - motorStartTime >= event.motorDuration) {
-      time_t now;
-      time(&now);
+    // Motor duration check (time_t comparison)
+    if (motorRunning && (now - motorStartTime) >= event.motorDuration) {
       stopMotor();
       currentEvent = -1;
-      logEvent("Completed event " + String(currentEvent));
     }
   }
 }
@@ -482,7 +546,7 @@ void startMotor() {
   digitalWrite(motor_IN1, HIGH);
   digitalWrite(motor_IN2, LOW);
   motorRunning = true;
-  time(&motorStartTime); // Now uses correct type
+  time(&motorStartTime); // Capture start time
 }
 
 void stopMotor() {
@@ -708,15 +772,29 @@ void setup() {
     request->send(200, "text/plain", getScheduleString());
   });
   
-  webServer.on("/manualfeed", HTTP_GET, [](AsyncWebServerRequest *request){
-    if (request->hasParam("seconds")) {
-      unsigned long seconds = request->getParam("seconds")->value().toInt();
-      startMotor();
-      time(&motorStartTime); // Get current time
-      motorStartTime -= (runDuration - seconds); // Adjust for duration
-      request->send(200, "text/plain", "Manual feed started for " + String(seconds) + " seconds");
-    }
-  });
+webServer.on("/manualsound", HTTP_GET, [](AsyncWebServerRequest *request){
+  if (request->hasParam("seconds")) {
+    unsigned long seconds = request->getParam("seconds")->value().toInt();
+    startSound();
+    soundStartTime = time(nullptr);
+    runDuration = seconds;
+    request->send(200, "text/plain", "Sound playing for " + String(seconds) + " seconds");
+  }
+});
+
+webServer.on("/manualfeed", HTTP_GET, [](AsyncWebServerRequest *request){
+  if (request->hasParam("seconds")) {
+    unsigned long seconds = request->getParam("seconds")->value().toInt();
+    
+    // Start sound first (3 sec default)
+    startSound();
+    soundStartTime = time(nullptr); 
+    
+    // Set motor to start after sound finishes
+    runDuration = seconds;
+    request->send(200, "text/plain", "Manual feed sequence started");
+  }
+});
   
   webServer.on("/togglesystem", HTTP_GET, [](AsyncWebServerRequest *request){
     systemEnabled = !systemEnabled;
@@ -731,36 +809,15 @@ void setup() {
     ESP.restart();
   });
 
-
-  // Sync time every hour (only when WiFi is connected)
-  static unsigned long lastNTPSync = 0;
-  if (millis() - lastNTPSync > 3600000 && WiFi.status() == WL_CONNECTED) {
-      Serial.println("Attempting NTP time sync...");
-      configTime(0, 0, "pool.ntp.org");  // Re-initialize NTP
-      setenv("TZ", TZ_INFO, 1);          // Reapply timezone
-      tzset();
-      
-      // Verify sync succeeded
-      time_t now;
-      if(time(&now) && now > 100000) {  // Valid time is after 1970
-          Serial.printf("Time synchronized: %s", asctime(localtime(&now)));
-          lastNTPSync = millis();
-      } else {
-          Serial.println("NTP sync failed");
-          lastNTPSync = millis() - 3300000;  // Retry in 5 minutes
-      }
-  }
-
     // Start web server
     webServer.begin();
     logEvent("HTTP server started");
 
     if(WiFi.status() == WL_CONNECTED) {
-
-      if (MDNS.begin("duckfeeder")) { // Name your device
+      if (MDNS.begin("duckfeederdev")) { // Name your device
         Serial.println("mDNS started: http://duckfeeder.local");
       }
-          initTime(); // Initialize timezone-aware NTP
+   syncTimeDaily(); // Initial sync of time (once daily)
   } else {
     Serial.println("WiFi not connected - can't sync time");
   }
@@ -768,6 +825,15 @@ void setup() {
 
 
 void loop() {
+  static time_t lastHourCheck = 0;
+  time_t now;
+  time(&now);
+
+  // Hourly time sync check (only when WiFi is connected)
+  if (WiFi.status() == WL_CONNECTED && (now - lastHourCheck >= 3600)) {
+    syncTimeDaily();
+    lastHourCheck = now;
+  }
   static unsigned long lastPrint = 0;
   if(millis() - lastPrint > 10000) {
     printCurrentTime();
@@ -775,33 +841,9 @@ void loop() {
   }
 
   static time_t lastDSTCheck = 0;
-  time_t now;
+
   time(&now); // Gets current time (auto-adjusted for TZ/DST)
   
-  debugPrintSchedule();
-  // Rest of your existing loop() code...
-  delay(10000); // Optional: Add delay to avoid spamming Serial Monitor  
-
-  static unsigned long lastTimeSync = 0;
-  if (millis() - lastTimeSync > 3600000 && WiFi.status() == WL_CONNECTED) { // Every hour
-    Serial.println("Syncing time with NTP...");
-    
-    // 1. Initialize NTP client
-    configTime(0, 0, "pool.ntp.org");  // 0 offset because we handle TZ separately
-    setenv("TZ", TZ_INFO, 1);          // Apply timezone rules
-    tzset();
-    
-    // 2. Verify sync succeeded
-    time_t now;
-    if(time(&now) && now > 100000) {  // Valid if > Jan 1 1970
-        Serial.printf("Time synced: %s", asctime(localtime(&now)));
-        lastTimeSync = millis();
-    } else {
-        Serial.println("Sync failed - retrying in 5 minutes");
-        lastTimeSync = millis() - 3300000; // Retry in 5 minutes
-    }
-  }
-
   // Handle motor timeout
   if (motorRunning) {
     time_t now;
@@ -812,15 +854,14 @@ void loop() {
     }
   } // <-- This closing brace was missing for the motorRunning block
   
-  // Handle sound timeout
+    // Handle sound timeout
   if (soundPlaying) {
     time_t now;
-    time(&now); // Get current time
-    
-    if (now - soundStartTime >= feedSchedule[currentEvent].soundDuration) {
-        stopSound();
-        startMotor();
-        motorStartTime = now; // Use the same timestamp we just got
+    time(&now);
+    // Check if sound should stop (either from schedule or manual trigger)
+    if ((currentEvent == -1 && (now - soundStartTime >= runDuration)) || 
+        (currentEvent >= 0 && (now - soundStartTime >= feedSchedule[currentEvent].soundDuration))) {
+      stopSound();
     }
   }
   
