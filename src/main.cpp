@@ -57,7 +57,6 @@
 #include <ESPmDNS.h>
 #include "time.h"
 
-
 const char *TZ_INFO = "PST8PDT,M3.2.0,M11.1.0";  // Example: Pacific Time (USA)
 
 // Function prototypes
@@ -75,6 +74,7 @@ void debugPrintSchedule();
 void initTime();
 void printCurrentTime();
 void syncTimeDaily();
+void sendEvent(String event, String data);
 
 
 // Motor and sound control pins
@@ -119,6 +119,10 @@ unsigned long minutesBeforeDoor = 11;    // calculated from X
 // Persistent settings
 Preferences preferences;
 
+
+// Create an event source object (global)
+AsyncEventSource events("/events");
+
 // WiFi and server
 WIFIMANAGER WifiManager;
 AsyncWebServer webServer(80);
@@ -134,6 +138,18 @@ const char index_html[] = R"rawliteral(
 <body>
   <h1>Duck Feeding System</h1>
   
+  <div id="statusBanner" style="
+  padding: 10px;
+  margin: 10px 0;
+  border-radius: 5px;
+  text-align: center;
+  font-weight: bold;
+  color: white;
+  background: #cccccc; /* Default (inactive) color */
+">
+  System Status: IDLE
+</div>
+
   <div>
     <h2>Current Time: <span id="currentTime">%CURRENTTIME%</span></h2>
     <div>
@@ -201,7 +217,23 @@ const char index_html[] = R"rawliteral(
     <button onclick="resetWifi()">Reset WiFi</button>
   </div>
 
-  <script>
+<script>
+    // Global variables
+    let motorRunning = false;
+    let soundPlaying = false;
+    let runDuration = 5;
+
+    // Initialize EventSource
+    const eventSource = new EventSource("/events");
+    eventSource.addEventListener("motor_state", (e) => {
+      motorRunning = (e.data === "on");
+      updateStatusBanner();
+    });
+    eventSource.addEventListener("sound_state", (e) => {
+      soundPlaying = (e.data === "on");
+      updateStatusBanner();
+    });
+
     function updateCurrentTime() {
       fetch('/currenttime')
         .then(response => response.text())
@@ -210,30 +242,42 @@ const char index_html[] = R"rawliteral(
         });
     }
     
+    // Save Settings Function
     function saveSettings() {
-  // Create FormData object instead of JSON
-  const formData = new FormData();
-  formData.append('doorOpenTime', document.getElementById('doorOpenTime').value);
-  formData.append('doorCloseTime', document.getElementById('doorCloseTime').value);
-  formData.append('totalFeedSeconds', document.getElementById('totalFeedSeconds').value);
-  formData.append('smallFeedSeconds', document.getElementById('smallFeedSeconds').value);
-  formData.append('numSmallFeedings', document.getElementById('numSmallFeedings').value);
-  formData.append('soundBeforeMotor', document.getElementById('soundBeforeMotor').value);
+      const formData = new FormData();
+      formData.append('doorOpenTime', document.getElementById('doorOpenTime').value);
+      formData.append('doorCloseTime', document.getElementById('doorCloseTime').value);
+      formData.append('totalFeedSeconds', document.getElementById('totalFeedSeconds').value);
+      formData.append('smallFeedSeconds', document.getElementById('smallFeedSeconds').value);
+      formData.append('numSmallFeedings', document.getElementById('numSmallFeedings').value);
+      formData.append('soundBeforeMotor', document.getElementById('soundBeforeMotor').value);
 
-  fetch('/savesettings', {
-    method: 'POST',
-    body: formData // Note: Don't set Content-Type header - the browser will do it automatically
-  })
-  .then(response => response.text())
-  .then(data => {
-    alert(data);
-    calculateSchedule();
-  })
-  .catch(error => {
-    alert("Error saving settings: " + error);
-  });
-}  
-    
+      fetch('/savesettings', {
+        method: 'POST',
+        body: formData
+      })
+      .then(response => response.text())
+      .then(data => alert(data))
+      .catch(error => alert("Error: " + error));
+    }
+
+    // Status Banner Update
+    function updateStatusBanner() {
+      const banner = document.getElementById("statusBanner");
+      if (motorRunning) {
+        banner.style.background = "#e74c3c";
+        banner.textContent = "MOTOR RUNNING";
+      } 
+      else if (soundPlaying) {
+        banner.style.background = "#3498db";
+        banner.textContent = "SOUND PLAYING";
+      } 
+      else {
+        banner.style.background = "#2ecc71";
+        banner.textContent = "System Status: IDLE";
+      }
+    }
+      
     function calculateSchedule() {
       fetch('/calculateschedule')
         .then(response => response.text())
@@ -243,36 +287,39 @@ const char index_html[] = R"rawliteral(
     }
     
     function manualSound() {
-      if(confirm('Play sound for 3 seconds?')) {
+      soundPlaying = true;
+      updateStatusBanner();
+      
+    // Manual Sound Function
+    function manualSound() {
+      if (confirm('Play sound for 3 seconds?')) {
+        soundPlaying = true;
+        updateStatusBanner();
         fetch('/manualsound?seconds=3')
-          .then(response => response.text())
-          .then(data => {
-            alert(data);
-            document.getElementById("soundStatus").textContent = "PLAYING";
+          .then(() => {
             setTimeout(() => {
-              document.getElementById("soundStatus").textContent = "STOPPED";
+              soundPlaying = false;
+              updateStatusBanner();
             }, 3000);
           });
       }
     }
 
-
-  function manualFeed() {
-    const duration = document.getElementById("manualFeedDuration").value;
-    if (confirm('Run motor for ' + duration + ' seconds now?')) {
-      fetch('/manualfeed?seconds=' + duration)
-        .then(response => response.text())
-        .then(data => {
-          alert('Motor running for ' + duration + ' seconds!');
-          // Optional: Update UI to show motor is active
-          document.getElementById("motorStatus").textContent = "RUNNING";
-          setTimeout(() => {
-            document.getElementById("motorStatus").textContent = "STOPPED";
-          }, duration * 1000);
-        })
-        .catch(error => alert("Error: " + error));
+    // Manual Feed Function
+    function manualFeed() {
+      const duration = parseInt(document.getElementById("manualFeedDuration").value) || 5;
+      if (confirm(`Run motor for ${duration} seconds?`)) {
+        motorRunning = true;
+        updateStatusBanner();
+        fetch(`/manualfeed?seconds=${duration}`)
+          .then(() => {
+            setTimeout(() => {
+              motorRunning = false;
+              updateStatusBanner();
+            }, duration * 1000);
+          });
+      }
     }
-  }
     
     function toggleSystem() {
       fetch('/togglesystem')
@@ -292,7 +339,8 @@ const char index_html[] = R"rawliteral(
       }
     }
     
-    setInterval(updateCurrentTime, 1000);
+    setInterval(updateCurrentTime, 10000);
+    setInterval(updateStatusBanner, 1000);
     updateCurrentTime();
     calculateSchedule();
   </script>
@@ -310,6 +358,11 @@ void printCurrentTime() {
   Serial.printf("Time: %s, DST: %s\n", 
                getTimeString(now).c_str(),
                tm->tm_isdst ? "ON" : "OFF");
+}
+
+// When motor/sound states change, call:
+void sendEvent(const String &state) {
+  events.send(state.c_str(), "system_state"); // "motor_on", "sound_on", etc.
 }
 
 void initTime() {
@@ -546,13 +599,15 @@ void startMotor() {
   digitalWrite(motor_IN1, HIGH);
   digitalWrite(motor_IN2, LOW);
   motorRunning = true;
-  time(&motorStartTime); // Capture start time
+  time(&motorStartTime);  // Keep using time() instead of millis()
+  events.send("motor_state", "on", millis());
 }
 
 void stopMotor() {
   digitalWrite(motor_IN1, LOW);
   digitalWrite(motor_IN2, LOW);
   motorRunning = false;
+  events.send("motor_state", motorRunning ? "on" : "off", millis());
 }
 
 void startSound() {
@@ -560,6 +615,7 @@ void startSound() {
   digitalWrite(speaker_IN4, LOW);
   analogWrite(speaker_ENB, 128);
   soundPlaying = true;
+  events.send("sound_state", soundPlaying ? "on" : "off", millis());
   time(&soundStartTime); // Now uses correct type
 }
 
@@ -567,6 +623,7 @@ void stopSound() {
   digitalWrite(speaker_IN3, LOW);
   digitalWrite(speaker_IN4, LOW);
   analogWrite(speaker_ENB, 0);
+  events.send("sound_state", soundPlaying ? "on" : "off", millis());
   soundPlaying = false;
 }
 
@@ -684,7 +741,7 @@ void setup() {
   
   // Web server routes
   webServer.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
-    request->send_P(200, "text/html", index_html, processor);
+    request->send(200, "text/html", index_html, processor);
   });
 
   webServer.on("/currenttime", HTTP_GET, [](AsyncWebServerRequest *request){
@@ -732,7 +789,7 @@ void setup() {
     // If we got here, either no params or not form data - try JSON
     if(request->_tempObject != nullptr) {
       String body = String((char*)request->_tempObject);
-      DynamicJsonDocument doc(512);
+      JsonDocument doc;
       DeserializationError error = deserializeJson(doc, body);
       
       if(!error) {
@@ -767,6 +824,7 @@ void setup() {
     request->send(400, "text/plain", "No valid data received");
   });
 
+
   webServer.on("/calculateschedule", HTTP_GET, [](AsyncWebServerRequest *request){
     calculateFeedSchedule();
     request->send(200, "text/plain", getScheduleString());
@@ -782,17 +840,10 @@ webServer.on("/manualsound", HTTP_GET, [](AsyncWebServerRequest *request){
   }
 });
 
-webServer.on("/manualfeed", HTTP_GET, [](AsyncWebServerRequest *request){
+webServer.on("/manualsound", HTTP_GET, [](AsyncWebServerRequest *request){
   if (request->hasParam("seconds")) {
-    unsigned long seconds = request->getParam("seconds")->value().toInt();
-    
-    // Start sound first (3 sec default)
     startSound();
-    soundStartTime = time(nullptr); 
-    
-    // Set motor to start after sound finishes
-    runDuration = seconds;
-    request->send(200, "text/plain", "Manual feed sequence started");
+    request->send(200, "text/plain", "Sound started");
   }
 });
   
@@ -813,6 +864,15 @@ webServer.on("/manualfeed", HTTP_GET, [](AsyncWebServerRequest *request){
     webServer.begin();
     logEvent("HTTP server started");
 
+    events.onConnect([](AsyncEventSourceClient *client) {
+      if (client->lastId()) {
+        Serial.printf("Client reconnected! Last ID: %s\n", client->lastId());
+      }
+      client->send("hello!", NULL, millis(), 1000); // Initial message
+    });
+    webServer.addHandler(&events); // Register the event handler
+
+
     if(WiFi.status() == WL_CONNECTED) {
       if (MDNS.begin("duckfeederdev")) { // Name your device
         Serial.println("mDNS started: http://duckfeeder.local");
@@ -829,35 +889,21 @@ void loop() {
   time_t now;
   time(&now);
 
-  // Hourly time sync check (only when WiFi is connected)
-  if (WiFi.status() == WL_CONNECTED && (now - lastHourCheck >= 3600)) {
-    syncTimeDaily();
-    lastHourCheck = now;
-  }
   static unsigned long lastPrint = 0;
   if(millis() - lastPrint > 10000) {
     printCurrentTime();
     lastPrint = millis();
   }
 
-  static time_t lastDSTCheck = 0;
-
-  time(&now); // Gets current time (auto-adjusted for TZ/DST)
-  
-  // Handle motor timeout
-  if (motorRunning) {
-    time_t now;
-    time(&now);
-    if (now - motorStartTime >= runDuration) {
-        stopMotor();
-        currentEvent = -1;
-    }
-  } // <-- This closing brace was missing for the motorRunning block
+    // Handle motor timeout
+  // Motor timeout (60 seconds max)
+  if (motorRunning && (now - motorStartTime) > 60) {
+    stopMotor();
+    events.send("motor_error", "timeout", millis());
+  }
   
     // Handle sound timeout
   if (soundPlaying) {
-    time_t now;
-    time(&now);
     // Check if sound should stop (either from schedule or manual trigger)
     if ((currentEvent == -1 && (now - soundStartTime >= runDuration)) || 
         (currentEvent >= 0 && (now - soundStartTime >= feedSchedule[currentEvent].soundDuration))) {
@@ -872,6 +918,10 @@ void loop() {
     delay(100);
   }
   
+  if (motorRunning && (now - motorStartTime) > 60) {  // 60 second timeout
+    stopMotor();
+    events.send("motor_error", "timeout", millis());
+  }
   // Check schedule if system is enabled
   if (systemEnabled) {
     checkSchedule();
