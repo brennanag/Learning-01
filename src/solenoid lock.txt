@@ -1,0 +1,21 @@
+#include <Arduino.h>
+
+const int relayPin = 13; // GPIO13 → SSR DC+
+
+void setup() {
+  pinMode(relayPin, OUTPUT);
+  digitalWrite(relayPin, HIGH); // Start with SSR OFF (door UNLOCKED)
+  Serial.begin(115200);
+}
+
+void loop() {
+  // Lock the door for 5 seconds
+  Serial.println("Locking door...");
+  digitalWrite(relayPin, LOW); // SSR ON → door LOCKED
+  delay(5000);
+
+  // Unlock the door for 5 seconds
+  Serial.println("Unlocking door...");
+  digitalWrite(relayPin, HIGH); // SSR OFF → door UNLOCKED
+  delay(5000);
+}

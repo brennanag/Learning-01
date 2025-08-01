@@ -1,0 +1,56 @@
+#include <AccelStepper.h>
+
+#define STEP_PIN 14     // GPIO14 → DRV8825 STEP
+#define DIR_PIN 12      // GPIO12 → DRV8825 DIR
+#define LIMIT_SWITCH_PIN 25  // GPIO25 → Limit Switch (NO to GND)
+
+AccelStepper stepper(AccelStepper::DRIVER, STEP_PIN, DIR_PIN);
+
+void setup() {
+  Serial.begin(115200);  // Initialize Serial Monitor
+  while (!Serial);       // Wait for serial connection (for boards with native USB)
+
+  pinMode(LIMIT_SWITCH_PIN, INPUT_PULLUP); // NO switch: LOW when pressed
+  stepper.setMaxSpeed(500);    // Adjust for your motor
+  stepper.setAcceleration(200);
+  stepper.moveTo(1000);      // Start moving forward (adjust steps as needed)
+  stepper.setSpeed(5);      
+
+  Serial.println("System Initialized");
+  Serial.println("------------------");
+  Serial.println("Stepper Control Pins:");
+  Serial.printf("STEP: GPIO%d\n", STEP_PIN);
+  Serial.printf("DIR: GPIO%d\n", DIR_PIN);
+  Serial.printf("Limit Switch: GPIO%d (LOW when pressed)\n", LIMIT_SWITCH_PIN);
+  Serial.println("------------------");
+}
+
+void loop() {
+  // Read limit switch state
+  bool switchPressed = (digitalRead(LIMIT_SWITCH_PIN) == LOW);
+
+  // Debug output
+  Serial.printf("Position: %d | Limit Switch: %s | ", 
+               stepper.currentPosition(), 
+               switchPressed ? "PRESSED (STOP)" : "Open");
+
+  // Stop motor if limit switch is pressed
+  if (switchPressed) {
+    stepper.stop();
+    stepper.disableOutputs();  // Cut power to motor
+    Serial.println("Motor STOPPED");
+    delay(1000);  // Pause for visibility in Serial Monitor
+  } else {
+    stepper.runSpeed();  // Continue moving
+    Serial.println("Motor RUNNING");
+  }
+
+  // Optional: Auto-reset after stopping (remove if not needed)
+  if (switchPressed && stepper.distanceToGo() == 0) {
+    stepper.moveTo(-stepper.currentPosition()); // Reverse direction
+    stepper.enableOutputs();
+    Serial.println("Direction REVERSED");
+  }
+
+  delay(100);  // Small delay to avoid flooding Serial Monitor
+}

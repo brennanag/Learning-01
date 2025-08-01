@@ -1,0 +1,67 @@
+#include <Arduino.h>
+
+// Pins
+const int IN1 = 12;          // L298N IN1
+const int IN2 = 13;          // L298N IN2
+const int LIMIT_SWITCH = 25; // NO switch to GND
+
+// Settings
+const int RUN_TIME = 60000;   // Run for 60 seconds after trigger
+bool motorRunning = false;
+bool waitingForStop = false;
+unsigned long startTime;
+
+// --- FUNCTION DECLARATIONS --- //
+void handleSwitchPress();
+void startMotor();
+void stopMotor();
+
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(LIMIT_SWITCH, INPUT_PULLUP);
+  Serial.println("System ready. Press limit switch to start.");
+}
+
+void loop() {
+  // Detect switch press (with debounce)
+  if (digitalRead(LIMIT_SWITCH) == LOW) {
+    delay(50); // Debounce
+    if (digitalRead(LIMIT_SWITCH) == LOW) {
+      handleSwitchPress();
+    }
+    while (digitalRead(LIMIT_SWITCH) == LOW); // Wait for release
+  }
+
+  // Auto-stop after RUN_TIME
+  if (motorRunning && millis() - startTime >= RUN_TIME) {
+    stopMotor();
+  }
+}
+
+void handleSwitchPress() {
+  if (!motorRunning && !waitingForStop) {
+    startMotor();
+  } else if (motorRunning) {
+    stopMotor(); // Emergency stop if pressed during run
+  }
+}
+
+void startMotor() {
+  motorRunning = true;
+  waitingForStop = true;
+  startTime = millis();
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+  Serial.println("Motor STARTED - Running for 3s...");
+}
+
+void stopMotor() {
+  motorRunning = false;
+  waitingForStop = false;
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  Serial.println("Motor STOPPED");
+}

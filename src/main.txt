@@ -1,0 +1,120 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <AsyncTCP.h>
+#include <ESPAsyncWebServer.h>
+
+// Pins
+const int IN1 = 12;
+const int IN2 = 13;
+const int BUTTON_PIN = 25;
+
+// WiFi
+const char* ssid = "Brennan iPhone";
+const char* password = "55555555";
+
+// Motor Settings
+int runTime = 120000;  // Default: 2 minutes
+bool motorRunning = false;
+unsigned long startTime;
+unsigned long lastButtonPress = 0;
+const int debounceDelay = 300;
+
+AsyncWebServer server(80);
+
+// --- Function Definitions ---
+void startMotor() {
+  motorRunning = true;
+  startTime = millis();
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+  Serial.println("Motor STARTED");
+}
+
+void stopMotor() {
+  motorRunning = false;
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  Serial.println("Motor STOPPED");
+}
+
+void connectToWiFi() {
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(); // Clear previous config
+  delay(100);
+
+  Serial.println("\nScanning for networks...");
+  int n = WiFi.scanNetworks();
+  Serial.println("Scan complete.");
+  
+  if (n == 0) {
+    Serial.println("No networks found. Check antenna/router.");
+  } else {
+    Serial.print(n); Serial.println(" networks found:");
+    for (int i = 0; i < n; i++) {
+      Serial.println(WiFi.SSID(i) + " (" + WiFi.RSSI(i) + " dBm)");
+    }
+  }
+
+  Serial.println("\nConnecting to: " + String(ssid));
+  WiFi.begin(ssid, password);
+
+  unsigned long startTime = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - startTime < 20000) {
+    delay(500);
+    Serial.print(".");
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.println("\nConnected! IP: " + WiFi.localIP());
+  } else {
+    Serial.println("\nFailed to connect. Possible causes:");
+    Serial.println("- Wrong password/SSID?");
+    Serial.println("- Weak signal? (RSSI < -80 dBm is bad)");
+    Serial.println("- Router blocking ESP32? (Try phone hotspot)");
+  }
+}
+
+// --- Setup & Loop ---
+void setup() {
+  Serial.begin(115200);
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  stopMotor();  // Ensure motor is OFF at boot
+
+  // Connect to WiFi
+  connectToWiFi();
+
+  // Web Server Routes
+  server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
+    String html = "<html><body><h1>Motor Control</h1>"
+                  "<form action='/run'>Revolutions: <input type='number' name='revs' min='1' max='10'>"
+                  "<input type='submit' value='Run'></form></body></html>";
+    request->send(200, "text/html", html);
+  });
+
+  server.on("/run", HTTP_GET, [](AsyncWebServerRequest *request) {
+    if (request->hasParam("revs")) {
+      int revs = request->getParam("revs")->value().toInt();
+      runTime = revs * 6000;  // Example: 1 rev = 6000ms (adjust for 10 RPM)
+      startMotor();
+    }
+    request->send(200, "text/plain", "Running for " + String(runTime / 1000) + " seconds");
+  });
+
+  server.begin();
+}
+
+void loop() {
+  // Non-blocking button debounce
+  if (digitalRead(BUTTON_PIN) == LOW && !motorRunning && (millis() - lastButtonPress > debounceDelay)) {
+    lastButtonPress = millis();
+    runTime = 10000;  // 10 seconds on button press
+    startMotor();
+  }
+
+  // Auto-stop after runTime
+  if (motorRunning && (millis() - startTime >= runTime)) {
+    stopMotor();
+  }
+}

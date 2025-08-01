@@ -1,0 +1,89 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <AsyncTCP.h>
+#include <ESPAsyncWebServer.h>
+
+
+// Pins
+const int IN1 = 12;
+const int IN2 = 13;
+const int BUTTON_PIN = 25;
+
+//WIFI SETUP
+const char* ssid = "Otterhousehold";
+const char* password = "turquoise33";
+
+// Motor Settings
+int runTime = 120000;  // Default: 2 minutes
+bool motorRunning = false;
+unsigned long startTime;
+unsigned long lastButtonPress = 0;
+const int debounceDelay = 300;
+
+
+AsyncWebServer server(80);
+
+// --- Function Definitions ---
+void startMotor() {
+  motorRunning = true;
+  startTime = millis();
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+  Serial.println("Motor STARTED");
+}
+
+void stopMotor() {
+  motorRunning = false;
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  Serial.println("Motor STOPPED");
+}
+
+void setup() {
+  Serial.begin(115200);
+  
+  // WiFi Setup
+  WiFi.disconnect(true);
+  delay(1000);
+  WiFi.mode(WIFI_STA);
+  WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info){
+    Serial.println("WiFi Error - Reconnecting");
+    WiFi.reconnect();
+  }, WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+  
+  WiFi.begin(ssid, password);
+  while(WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  // Serial.println("\nConnected!");
+  // 
+  if(WiFi.status() == WL_CONNECTED){
+    Serial.println("\nConnected! IP: " + WiFi.localIP().toString());
+  }
+  
+  // Server Setup
+  server.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
+    request->send(200, "text/plain", "Hello World");
+  });
+  
+  server.onNotFound([](AsyncWebServerRequest *request){
+    request->send(404, "text/plain", "Not found");
+  });
+  
+  server.begin();
+}
+
+void loop() {
+  // Non-blocking button debounce
+  if (digitalRead(BUTTON_PIN) == LOW && !motorRunning && (millis() - lastButtonPress > debounceDelay)) {
+    lastButtonPress = millis();
+    runTime = 10000;  // 10 seconds on button press
+    startMotor();
+  }
+
+  // Auto-stop after runTime
+  if (motorRunning && (millis() - startTime >= runTime)) {
+    stopMotor();
+  }
+}

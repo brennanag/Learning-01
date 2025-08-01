@@ -1,0 +1,41 @@
+Rebooting...
+ets Jul 29 2019 12:21:46
+
+rst:0xc (SW_CPU_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)
+configsip: 0, SPIWP:0xee
+clk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00
+mode:DIO, clock div:2
+load:0x3fff0030,len:1184
+load:0x40078000,len:13232
+load:0x40080400,len:3028
+entry 0x400805e4
+.Guru Meditation Error: Core  1 panic'ed (LoadProhibited). Exception was unhandled.
+
+Core  1 register dump:
+PC      : 0x40089fc8  PS      : 0x00060d30  A0      : 0x800d98c8  A1      : 0x3ffb21f0  
+A2      : 0x8384bc0d  A3      : 0x8384bc09  A4      : 0x000000ff  A5      : 0x0000ff00
+A6      : 0x00ff0000  A7      : 0xff000000  A8      : 0x00000000  A9      : 0x3ffb21a0
+A10     : 0x00000000  A11     : 0x3ffc58e4  A12     : 0x00060d20  A13     : 0xffffffff  
+A14     : 0x007afefc  A15     : 0x003fffff  SAR     : 0x00000017  EXCCAUSE: 0x0000001c
+EXCVADDR: 0x8384bc0d  LBEG    : 0x40089fe9  LEND    : 0x40089ff9  LCOUNT  : 0xffffffff  
+
+
+Backtrace: 0x40089fc5:0x3ffb21f0 0x400d98c5:0x3ffb2200 0x400d99a9:0x3ffb2220 0x400d29c1:0x3ffb2240 0x400dbb26:0x3ffb2290
+
+
+
+
+ELF file SHA256: 584a7e23bca30a10
+
+Rebooting...
+ets Jul 29 2019 12:21:46
+
+rst:0xc (SW_CPU_RESET),boot:0x13 (SPI_FAST_FLASH_BOOT)
+configsip: 0, SPIWP:0xee
+clk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00
+mode:DIO, clock div:2
+load:0x3fff0030,len:1184
+load:0x40078000,len:13232
+load:0x40080400,len:3028
+entry 0x400805e4
+WiFi disconnected. Reconnecting...

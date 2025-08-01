@@ -1,0 +1,68 @@
+#include <Arduino.h>
+
+// Define pins
+const int stepPin = 14;  // GPIO14 connected to DRV8825 STEP
+const int dirPin = 12;   // GPIO12 connected to DRV8825 DIR
+const int enablePin = 27; // GPIO27 connected to DRV8825 ENABLE (optional)
+
+void setup() {
+  // Initialize Serial Monitor
+  Serial.begin(115200);
+  while (!Serial); // Wait for serial connection (for boards with native USB)
+
+  // Initialize pins
+  pinMode(stepPin, OUTPUT);
+  pinMode(dirPin, OUTPUT);
+  pinMode(enablePin, OUTPUT);
+  digitalWrite(enablePin, LOW); // Enable driver (LOW = enabled)
+
+  Serial.println("\nStepper Motor Test Started");
+  Serial.println("-------------------------");
+  Serial.println("Config:");
+  Serial.printf("STEP Pin: GPIO%d\n", stepPin);
+  Serial.printf("DIR Pin: GPIO%d\n", dirPin);
+  Serial.printf("ENABLE Pin: GPIO%d (LOW = enabled)\n", enablePin);
+  Serial.println("Direction: Forward (HIGH)");
+  Serial.println("-------------------------");
+}
+
+void loop() {
+  // Set direction (HIGH = forward, LOW = reverse)
+  digitalWrite(dirPin, HIGH);
+  Serial.println("Rotating FORWARD...");
+
+  // Pulse 200 steps (adjust as needed)
+  for (int i = 0; i < 200; i++) {
+    digitalWrite(stepPin, HIGH);
+    delayMicroseconds(500); // Controls speed (lower = faster)
+    digitalWrite(stepPin, LOW);
+    delayMicroseconds(500);
+    
+    // Print progress every 10 steps
+    if (i % 10 == 0) {
+      Serial.printf("Step: %d/200\n", i);
+    }
+  }
+
+  Serial.println("Pausing for 2 seconds...");
+  delay(2000);
+
+  // Reverse direction
+  digitalWrite(dirPin, LOW);
+  Serial.println("Rotating REVERSE...");
+
+  // Pulse 200 steps in reverse
+  for (int i = 0; i < 200; i++) {
+    digitalWrite(stepPin, HIGH);
+    delayMicroseconds(500);
+    digitalWrite(stepPin, LOW);
+    delayMicroseconds(500);
+    
+    if (i % 10 == 0) {
+      Serial.printf("Step: %d/200\n", i);
+    }
+  }
+
+  Serial.println("Pausing for 2 seconds...");
+  delay(2000);
+}

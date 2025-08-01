@@ -1,0 +1,217 @@
+#include <WiFi.h>
+#include <AsyncTCP.h>
+#include <ESPAsyncWebServer.h>
+
+// Replace with your network credentials
+const char* ssid = "Otterhousehold";
+const char* password = "turquoise33";
+
+// Motor control pins (fixed speed - no PWM needed)
+const int in1 = 12;  // Direction pin 1
+const int in2 = 13;  // Direction pin 2
+
+// Push button pin
+const int buttonPin = 25;  // Change to your button pin
+
+// Variables
+bool motorRunning = false;
+unsigned long motorStartTime = 0;
+unsigned long runDuration = 60000;  // Default run duration in ms (60 seconds)
+unsigned long lastButtonPress = 0;
+const unsigned long debounceDelay = 200;  // Debounce time in ms
+
+// IP setup
+IPAddress local_IP(192, 168, 68, 125);  // Choose an IP that's outside your router's DHCP range
+IPAddress gateway(192, 168, 68, 1);     // Your router's IP
+IPAddress subnet(255, 255, 255, 0);    // Typical subnet mask for home networks
+IPAddress primaryDNS(8, 8, 8, 8);      // Optional: Google DNS
+IPAddress secondaryDNS(8, 8, 4, 4);    // Optional: Google DNS backup
+
+// Create AsyncWebServer object on port 80
+AsyncWebServer server(80);
+
+//func declarations
+void startMotor() {
+  digitalWrite(in1, HIGH);
+  digitalWrite(in2, LOW);
+  motorRunning = true;
+  motorStartTime = millis();
+  Serial.println("Motor started");
+  Serial.print("Will run for ");
+  Serial.print(runDuration);
+  Serial.println(" ms");
+}
+
+void stopMotor() {
+  digitalWrite(in1, LOW);
+  digitalWrite(in2, LOW);
+  motorRunning = false;
+  Serial.println("Motor stopped");
+}
+
+
+// HTML page
+const char index_html[] PROGMEM = R"rawliteral(
+<!DOCTYPE HTML>
+<html>
+<head>
+  <title>ESP32 Motor Duration Control</title>
+  <style>
+    body { font-family: Arial; text-align: center; margin: 0 auto; padding-top: 50px; }
+    .button {
+      background-color: %COLOR%;
+      border: none;
+      color: white;
+      padding: 15px 32px;
+      text-align: center;
+      text-decoration: none;
+      display: inline-block;
+      font-size: 16px;
+      margin: 4px 2px;
+      cursor: pointer;
+      border-radius: 10px;
+    }
+    .slider {
+      width: 80%%;
+      height: 25px;
+      margin: 20px 0;
+    }
+  </style>
+</head>
+<body>
+  <h1>ESP32 Motor Duration Control</h1>
+  <p><button class="button" id="motorButton">%BUTTONTEXT%</button></p>
+  <p>Run Duration: <span id="durationValue">%DURATION%</span> ms</p>
+  <input type="range" min="1000" max="120000" value="%DURATION%" step="1000" class="slider" id="durationSlider">
+  <script>
+    var motorState = %MOTORSTATE%;
+    document.getElementById('motorButton').addEventListener('click', function(){
+      motorState = !motorState;
+      fetch('/motor?state=' + (motorState ? 'on' : 'off'))
+        .then(response => { updateButton(); });
+    });
+    
+    document.getElementById('durationSlider').addEventListener('input', function(){
+      var duration = this.value;
+      document.getElementById('durationValue').innerHTML = duration;
+      fetch('/motor?duration=' + duration);
+    });
+    
+    function updateButton() {
+      var button = document.getElementById('motorButton');
+      if(motorState) {
+        button.innerHTML = 'STOP MOTOR';
+        button.style.backgroundColor = '#f44336';
+      } else {
+        button.innerHTML = 'RUN MOTOR';
+        button.style.backgroundColor = '#4CAF50';
+      }
+    }
+    updateButton();
+  </script>
+</body>
+</html>
+)rawliteral";
+
+String processor(const String& var) {
+  if(var == "BUTTONTEXT") {
+    return motorRunning ? "STOP MOTOR" : "RUN MOTOR";
+  }
+  else if(var == "COLOR") {
+    return motorRunning ? "#f44336" : "#4CAF50";
+  }
+  else if(var == "MOTORSTATE") {
+    return String(motorRunning);
+  }
+  else if(var == "DURATION") {
+    return String(runDuration);
+  }
+  return String();
+}
+
+
+
+void setup() {
+  Serial.begin(115200);
+  
+  // Initialize motor control pins
+  pinMode(in1, OUTPUT);
+  pinMode(in2, OUTPUT);
+  
+  // Initialize button with internal pull-up
+  pinMode(buttonPin, INPUT_PULLUP);
+  
+  // Stop the motor initially
+  stopMotor();
+  
+    // Configure static IP
+  if (!WiFi.config(local_IP, gateway, subnet, primaryDNS, secondaryDNS)) {
+    Serial.println("STA Failed to configure");
+  }
+
+  // Connect to Wi-Fi
+  WiFi.begin(ssid, password);
+
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(1000);
+    Serial.println("Connecting to WiFi..");
+  }
+  
+  // Print ESP32 Local IP Address
+  Serial.println(WiFi.localIP().toString());
+
+  // Route for root / web page
+  server.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
+    request->send_P(200, "text/html", index_html, processor);
+  });
+  
+  // Handle motor control requests
+  server.on("/motor", HTTP_GET, [](AsyncWebServerRequest *request){
+    String state;
+    String duration;
+    
+    // Check for state parameter
+    if (request->hasParam("state")) {
+      state = request->getParam("state")->value();
+      if (state == "on") {
+        startMotor();
+      } else {
+        stopMotor();
+      }
+    }
+    
+    // Check for duration parameter
+    if (request->hasParam("duration")) {
+      duration = request->getParam("duration")->value();
+      runDuration = duration.toInt();
+      Serial.print("Duration set to: ");
+      Serial.println(runDuration);
+    }
+    
+    request->send(200, "text/plain", "OK");
+  });
+  
+  // Start server
+  server.begin();
+}
+
+void loop() {
+  // Handle motor timeout
+  if (motorRunning && millis() - motorStartTime > runDuration) {
+    stopMotor();
+  }
+  
+  // Handle button press with debounce
+  if (digitalRead(buttonPin) == LOW && millis() - lastButtonPress > debounceDelay) {
+    lastButtonPress = millis();
+    
+    if (motorRunning) {
+      stopMotor();
+    } else {
+      startMotor();
+    }
+    
+    // Small delay to prevent multiple toggles
+    delay(100);
+  }
+}

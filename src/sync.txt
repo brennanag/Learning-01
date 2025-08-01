@@ -1,0 +1,103 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WebServer.h>
+
+// WiFi credentials - MUST CHANGE THESE!
+const char* ssid = "Otterhousehold";
+const char* password = "turquoise33";
+
+// ESP32 DevKitC specific pin definition
+const int LED_BUILTIN = 2;  // Most DevKitC boards have LED on GPIO2
+
+WebServer server(80);
+
+// HTML content
+const char* htmlContent = R"rawliteral(
+<!DOCTYPE html>
+<html>
+<head>
+    <title>ESP32 DevKitC Web Server</title>
+    <style>
+        body { font-family: Arial; text-align: center; margin-top: 50px; }
+        h1 { color: #4466cc; }
+        button { 
+            background-color: #4466cc; 
+            color: white; 
+            border: none; 
+            padding: 10px 20px; 
+            font-size: 16px; 
+            margin: 4px 2px; 
+            cursor: pointer; 
+            border-radius: 5px;
+        }
+    </style>
+</head>
+<body>
+    <h1>ESP32 DevKitC Web Server</h1>
+    <p>Your DevKitC is working!</p>
+    <p>Built-in LED (GPIO2): <strong>%LEDSTATE%</strong></p>
+    <p>
+        <a href="/led/on"><button>LED ON</button></a>
+        <a href="/led/off"><button>LED OFF</button></a>
+    </p>
+    <p>IP Address: %IPADDR%</p>
+</body>
+</html>
+)rawliteral";
+
+void handleRoot() {
+    String html = htmlContent;
+    html.replace("%LEDSTATE%", digitalRead(LED_BUILTIN) ? "OFF" : "ON");
+    html.replace("%IPADDR%", WiFi.localIP().toString());
+    server.send(200, "text/html", html);
+}
+
+void handleLEDOn() {
+    digitalWrite(LED_BUILTIN, LOW);  // On DevKitC, LOW turns on the LED
+    server.sendHeader("Location", "/");
+    server.send(303);
+}
+
+void handleLEDOff() {
+    digitalWrite(LED_BUILTIN, HIGH);  // HIGH turns off the LED
+    server.sendHeader("Location", "/");
+    server.send(303);
+}
+
+void handleNotFound() {
+    server.send(404, "text/plain", "404: Not found");
+}
+
+void setup() {
+    Serial.begin(115200);
+    pinMode(LED_BUILTIN, OUTPUT);
+    digitalWrite(LED_BUILTIN, HIGH);  // Start with LED off
+
+    // Connect to WiFi
+    WiFi.begin(ssid, password);
+    Serial.println("Connecting to WiFi...");
+    
+    while (WiFi.status() != WL_CONNECTED) {
+        delay(500);
+        Serial.print(".");
+        digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN));  // Blink while connecting
+    }
+    
+    Serial.println("\nWiFi connected");
+    Serial.print("IP address: ");
+    Serial.println(WiFi.localIP());
+
+    // Set up server routes
+    server.on("/", handleRoot);
+    server.on("/led/on", handleLEDOn);
+    server.on("/led/off", handleLEDOff);
+    server.onNotFound(handleNotFound);
+    
+    server.begin();
+    Serial.println("HTTP server started");
+    digitalWrite(LED_BUILTIN, HIGH);  // Ensure LED is off after connection
+}
+
+void loop() {
+    server.handleClient();
+}

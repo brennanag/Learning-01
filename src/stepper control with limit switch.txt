@@ -1,0 +1,84 @@
+#include <Arduino.h>
+#include <AccelStepper.h>
+
+// Pins
+#define ENABLE_PIN 18   // ENABLE (active LOW)
+#define STEP_PIN 14     // DRV8825 STEP
+#define DIR_PIN 12      // DRV8825 DIR
+#define LIMIT_SWITCH_PIN 25  // Limit Switch (NO to GND)
+
+// Motor Settings
+#define STEPS_PER_REV 200    // NEMA 17
+#define MICROSTEPS 1       // 1/16 microstepping
+#define TOTAL_REVS 1        // Revolutions per trigger
+#define SPEED 100         // Steps/sec (start low, increase gradually)
+#define ACCELERATION 50    // Steps/sec²
+
+AccelStepper stepper(AccelStepper::DRIVER, STEP_PIN, DIR_PIN);
+bool moving = false;
+bool clockwise = true;      // Direction flag
+unsigned long lastPressTime = 0;
+const unsigned long debounceDelay = 500; // ms
+
+// --- FUNCTION DECLARATIONS --- //
+void startMovement();
+void endMovement();
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(LIMIT_SWITCH_PIN, INPUT_PULLUP);
+  pinMode(ENABLE_PIN, OUTPUT);
+  
+  stepper.setMaxSpeed(SPEED);
+  stepper.setAcceleration(ACCELERATION);
+  digitalWrite(ENABLE_PIN, HIGH); // Disable motor initially
+  
+  Serial.println("System ready. Press limit switch to move.");
+  Serial.println("Direction will alternate each press.");
+}
+
+void loop() {
+  // Check for limit switch press (with debounce)
+  if (digitalRead(LIMIT_SWITCH_PIN) == LOW && 
+      millis() - lastPressTime > debounceDelay) {
+    lastPressTime = millis();
+    
+    if (!moving) {
+      startMovement();
+    }
+  }
+
+  // Run motor if active
+  if (moving) {
+    stepper.run();
+    if (stepper.distanceToGo() == 0) {
+      endMovement();
+    }
+  }
+}
+
+// --- FUNCTION DEFINITIONS --- //
+void startMovement() {
+  moving = true;
+  digitalWrite(ENABLE_PIN, LOW); // Enable motor
+  
+  long totalSteps = TOTAL_REVS * STEPS_PER_REV * MICROSTEPS;
+  if (!clockwise) totalSteps *= -1; // Reverse direction
+  
+  stepper.move(totalSteps);
+  //clockwise = clockwise; // Toggle direction for next cycle
+  
+  Serial.print("Moving ");
+  Serial.print(TOTAL_REVS);
+  Serial.print(" revs ");
+  Serial.println(clockwise ? "CW" : "CCW");
+  Serial.print("Total steps: ");
+  Serial.println(totalSteps);
+}
+
+void endMovement() {
+  moving = false;
+  digitalWrite(ENABLE_PIN, HIGH); // Disable motor
+  Serial.println("Movement complete. Motor disabled.");
+  Serial.println("----------------------------------");
+}
