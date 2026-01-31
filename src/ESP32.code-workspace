@@ -1,0 +1,16 @@
+{
+	"folders": [
+		{
+			"path": "E:/Google Drive/STUDY/ARDUINO CHICKEN DOOR/ESP32"
+		},
+		{
+			"name": "Learning 01",
+			"path": ".."
+		},
+		{
+			"name": "DuckFeeder",
+			"path": "../../DuckFeeder"
+		}
+	],
+	"settings": {}
+}

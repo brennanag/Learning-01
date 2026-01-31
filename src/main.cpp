@@ -1,61 +1,15 @@
-// Workaround for HTTP method conflicts
-#define HTTP_METHOD_MAP(XX) \
-  XX(0,  DELETE,      DELETE)       \
-  XX(1,  GET,         GET)          \
-  XX(2,  HEAD,        HEAD)         \
-  XX(3,  POST,        POST)         \
-  XX(4,  PUT,         PUT)          \
-  XX(5,  CONNECT,     CONNECT)      \
-  XX(6,  OPTIONS,     OPTIONS)      \
-  XX(7,  TRACE,       TRACE)        \
-  XX(8,  COPY,        COPY)         \
-  XX(9,  LOCK,        LOCK)         \
-  XX(10, MKCOL,       MKCOL)        \
-  XX(11, MOVE,        MOVE)         \
-  XX(12, PROPFIND,    PROPFIND)     \
-  XX(13, PROPPATCH,   PROPPATCH)    \
-  XX(14, SEARCH,      SEARCH)       \
-  XX(15, UNLOCK,      UNLOCK)       \
-  XX(16, BIND,        BIND)         \
-  XX(17, REBIND,      REBIND)       \
-  XX(18, UNBIND,      UNBIND)       \
-  XX(19, ACL,         ACL)          \
-  XX(20, REPORT,      REPORT)       \
-  XX(21, MKACTIVITY,  MKACTIVITY)   \
-  XX(22, CHECKOUT,    CHECKOUT)     \
-  XX(23, MERGE,       MERGE)        \
-  XX(24, MSEARCH,     MSEARCH)      \
-  XX(25, NOTIFY,      NOTIFY)       \
-  XX(26, SUBSCRIBE,   SUBSCRIBE)    \
-  XX(27, UNSUBSCRIBE, UNSUBSCRIBE)  \
-  XX(28, PATCH,       PATCH)        \
-  XX(29, PURGE,       PURGE)        \
-  XX(30, MKCALENDAR,  MKCALENDAR)   \
-  XX(31, LINK,        LINK)         \
-  XX(32, UNLINK,      UNLINK)       \
-  XX(33, SOURCE,      SOURCE)       \
-  XX(34, PRI,         PRI)          \
-  XX(35, DESCRIBE,    DESCRIBE)     \
-  XX(36, ANNOUNCE,    ANNOUNCE)     \
-  XX(37, SETUP,       SETUP)        \
-  XX(38, PLAY,        PLAY)         \
-  XX(39, PAUSE,       PAUSE)        \
-  XX(40, TEARDOWN,    TEARDOWN)     \
-  XX(41, GET_PARAMETER, GET_PARAMETER) \
-  XX(42, SET_PARAMETER, SET_PARAMETER) \
-  XX(43, REDIRECT,    REDIRECT)     \
-  XX(44, RECORD,      RECORD)       \
-  XX(45, FLUSH,       FLUSH)
-
 #include <WiFi.h>
 #include <AsyncTCP.h>
 #include <AsyncEventSource.h>
-#include <wifimanager.h>
+// #include <wifimanager.h>
 #include <Preferences.h>
 #include <TimeLib.h>
 #include <ArduinoJson.h>
 #include <ESPmDNS.h>
 #include "time.h"
+#include <driver/dac.h>
+#include <ElegantOTA.h>
+#include <vector>
 
 const char *TZ_INFO = "PST8PDT,M3.2.0,M11.1.0";  // Example: Pacific Time (USA)
 
@@ -80,9 +34,10 @@ void sendEvent(String event, String data);
 // Motor and sound control pins
 const int motor_IN1 = 12;
 const int motor_IN2 = 14;
-const int speaker_IN3 = 27;
-const int speaker_IN4 = 26;
-const int speaker_ENB = 25;
+
+const int SPEAKER_PIN = 25;       // GPIO that drives the speaker
+const int SPEAKER_CH  = 0;        // ledc channel 0
+
 const int buttonPin = 4;
 
 // Variables
@@ -96,6 +51,9 @@ const unsigned long debounceDelay = 200;
 unsigned long runDuration = 5;  // seconds
 time_t lastNTPSyncTime = 0;
 const time_t SYNC_INTERVAL = 86400; // 24 hours in seconds
+bool paused = false; 
+static bool built = false;
+
 
 // Feeding schedule
 struct FeedEvent {
@@ -105,26 +63,32 @@ struct FeedEvent {
   bool completed;
 };
 
-#define MAX_EVENTS 20
-FeedEvent feedSchedule[MAX_EVENTS];
+
+
 int currentEvent = -1;
 time_t doorOpenTime;
 time_t doorCloseTime;
 unsigned long totalFeedSeconds = 100;    // Z
 unsigned long smallFeedSeconds = 5;      // Y
 unsigned long numSmallFeedings = 10;     // X
+
+std::vector<FeedEvent> feedSchedule;
+
 unsigned long soundBeforeMotor = 3;      // seconds
 unsigned long minutesBeforeDoor = 11;    // calculated from X
 
 // Persistent settings
 Preferences preferences;
 
+//WIFI CREDENTIALS
+const char* WIFI_SSID     = "Otterhousehold";
+const char* WIFI_PASSWORD = "turquoise33";
 
 // Create an event source object (global)
 AsyncEventSource events("/events");
 
 // WiFi and server
-WIFIMANAGER WifiManager;
+// WIFIMANAGER WifiManager;
 AsyncWebServer webServer(80);
 
 // HTML page
@@ -134,19 +98,28 @@ const char index_html[] = R"rawliteral(
 <head>
   <title>Duck Feeding System</title>
   <meta name="viewport" content="width=device-width, initial-scale=1">
-</head>
+
+
+  <!-- Milligram CSS (12 kB) -->
+<link rel="stylesheet"
+      href="https://fonts.googleapis.com/css?family=Roboto:300,300italic,700,700italic">
+<link rel="stylesheet"
+      href="https://cdnjs.cloudflare.com/ajax/libs/normalize/8.0.1/normalize.min.css">
+<link rel="stylesheet"
+      href="https://cdnjs.cloudflare.com/ajax/libs/milligram/1.4.1/milligram.min.css">
+
+
+
+  </head>
+
+
+
+
+
 <body>
   <h1>Duck Feeding System</h1>
   
-  <div id="statusBanner" style="
-  padding: 10px;
-  margin: 10px 0;
-  border-radius: 5px;
-  text-align: center;
-  font-weight: bold;
-  color: white;
-  background: #cccccc; /* Default (inactive) color */
-">
+  <div id="statusBanner" style=">
   System Status: IDLE
 </div>
 
@@ -177,7 +150,7 @@ const char index_html[] = R"rawliteral(
       <input type="time" id="doorCloseTime" value="%DOORCLOSETIME%">
     </div>
     <div>
-      <label>Total Feeding Seconds (Z):</label>
+      <label>Total Feeding Seconds Per Feeding(Z):</label>
       <input type="number" id="totalFeedSeconds" value="%TOTALFEEDSECONDS%">
     </div>
     <div>
@@ -213,8 +186,8 @@ const char index_html[] = R"rawliteral(
   
   <div>
     <h2>System Control</h2>
-    <button onclick="toggleSystem()" id="systemToggleBtn">%SYSTEMTOGGLE%</button>
-    <button onclick="resetWifi()">Reset WiFi</button>
+    <button id="pauseBtn" onclick="togglePause()">Pause/Resume</button>
+    <button onclick="resetWifi()">Reset Wi-Fi</button>
   </div>
 
 <script>
@@ -286,10 +259,6 @@ const char index_html[] = R"rawliteral(
         });
     }
     
-    function manualSound() {
-      soundPlaying = true;
-      updateStatusBanner();
-      
     // Manual Sound Function
     function manualSound() {
       if (confirm('Play sound for 3 seconds?')) {
@@ -321,16 +290,17 @@ const char index_html[] = R"rawliteral(
       }
     }
     
-    function toggleSystem() {
-      fetch('/togglesystem')
-        .then(response => response.text())
-        .then(data => {
-          document.getElementById('systemStatus').textContent = 
-            data === 'on' ? 'ENABLED' : 'DISABLED';
-          document.getElementById('systemToggleBtn').textContent = 
-            data === 'on' ? 'Disable System' : 'Enable System';
-        });
-    }
+function togglePause() {
+  fetch('/pause')
+    .then(r => r.text())
+    .then(state => {
+      document.getElementById('pauseBtn').textContent =
+        state === 'paused' ? 'Resume' : 'Pause';
+      // optional: update banner
+      document.getElementById('systemStatus').textContent =
+        state === 'paused' ? 'PAUSED' : 'ENABLED';
+    });
+}
     
     function resetWifi() {
       if(confirm('Reset WiFi settings and restart?')) {
@@ -339,7 +309,7 @@ const char index_html[] = R"rawliteral(
       }
     }
     
-    setInterval(updateCurrentTime, 10000);
+    setInterval(updateCurrentTime, 1000);
     setInterval(updateStatusBanner, 1000);
     updateCurrentTime();
     calculateSchedule();
@@ -410,29 +380,20 @@ else if(var == "DOORCLOSETIME") {
   else if(var == "NUMSMALLFEEDINGS") return String(numSmallFeedings);
   else if(var == "SOUNDBEFOREMOTOR") return String(soundBeforeMotor);
   else if(var == "SCHEDULE") return getScheduleString();
-  else if(var == "SYSTEMTOGGLE") return systemEnabled ? "Disable System" : "Enable System";
+
   return String();
 }
-// removed old logEvent function to prevent memory overload
-// void logEvent(const String& message) {
-//   time_t now;
-//   time(&now); // Get current time using standard time functions
-  
-//   String timestamp = "[" + getTimeString(now) + "] ";
-//   logData = timestamp + message + "\n" + logData;
-  
-//   if (logData.length() > 2000) {
-//     logData = logData.substring(0, 2000);
-//   }
-//   Serial.println(message);
-// }
+
 
 void logEvent(const String& message) {
   time_t now;
   time(&now);
-  String timestamp = "[" + getTimeString(now) + "] ";
-  Serial.println(timestamp + message); // Print directly to Serial
+  struct tm *tm = localtime(&now);
+  char buf[20];
+  strftime(buf, sizeof(buf), "%H:%M:%S", tm);
+  Serial.printf("[%s] %s\n", buf, message.c_str());
 }
+
 String getTimeString(time_t t) {
   struct tm *tm = localtime(&t); // Auto-adjusts for TZ/DST
   char buf[20];
@@ -445,7 +406,7 @@ String getScheduleString() {
   time_t now;
   time(&now); // Gets current time (auto-adjusted for TZ/DST)  
 
-  for (int i = 0; i < MAX_EVENTS; i++) {
+  for (size_t i = 0; i < feedSchedule.size(); ++i) {
     if (feedSchedule[i].triggerTime == 0) continue;
     
     result += getTimeString(feedSchedule[i].triggerTime) + " - ";
@@ -455,89 +416,58 @@ String getScheduleString() {
     result += "\n";
   }
   
-  if (currentEvent >= 0 && currentEvent < MAX_EVENTS) {
+  if (currentEvent >= 0 && static_cast<size_t>(currentEvent) < feedSchedule.size()) {
     result += "\nCurrent Event: " + String(currentEvent) + "\n";
   }
   
   return result;
 }
 
-void calculateFeedSchedule() {
-  // Clear existing schedule
-  memset(feedSchedule, 0, sizeof(feedSchedule));
+void calculateFeedSchedule()
+{
+    if (built) return;                 // run only once
+    built = true;
 
-  // Get today's date at midnight (LOCAL time)
-  time_t now;
-  time(&now);
-  struct tm *tm = localtime(&now);
-  tm->tm_hour = 0; tm->tm_min = 0; tm->tm_sec = 0;
-  time_t midnight = mktime(tm); // Midnight in local time (as UTC timestamp)
+    // resize/reset the dynamic schedule
+    size_t needed = numSmallFeedings * 2 + 1;
+    feedSchedule.assign(needed, FeedEvent{});
 
-  // Convert door times (seconds-since-midnight) to full timestamps
-  // SUBTRACT the lead time (minutesBeforeDoor converted to seconds)
-  time_t morningStart = midnight + doorOpenTime - (minutesBeforeDoor * 60);
-  time_t eveningStart = midnight + doorCloseTime - (minutesBeforeDoor * 60);
+    // midnight (local time) in UTC seconds
+    time_t now;
+    time(&now);
+    struct tm *tm = localtime(&now);
+    tm->tm_hour = 0;
+    tm->tm_min  = 0;
+    tm->tm_sec  = 0;
+    time_t midnight = mktime(tm);
 
-  unsigned long remainingSeconds = totalFeedSeconds;
-  
-  // Create morning feed events (before door opening)
-  for (int i = 0; i < numSmallFeedings && remainingSeconds > 0; i++) {
-    feedSchedule[i].triggerTime = morningStart + (i * 60); // Space feedings 1 minute apart
-    feedSchedule[i].soundDuration = soundBeforeMotor;
-    
-    // Last feeding gets remaining seconds
-    feedSchedule[i].motorDuration = (i == numSmallFeedings - 1) 
-      ? remainingSeconds 
-      : smallFeedSeconds;
-    
-    remainingSeconds -= feedSchedule[i].motorDuration;
-  }
-  
-  // Reset for evening feedings (before door closing)
-  remainingSeconds = totalFeedSeconds;
-  for (int i = numSmallFeedings; i < numSmallFeedings*2 && remainingSeconds > 0; i++) {
-    feedSchedule[i].triggerTime = eveningStart + ((i-numSmallFeedings) * 60);
-    feedSchedule[i].soundDuration = soundBeforeMotor;
-    
-    // Last feeding gets remaining seconds
-    feedSchedule[i].motorDuration = (i == numSmallFeedings*2 - 1) 
-      ? remainingSeconds 
-      : smallFeedSeconds;
-    
-    remainingSeconds -= feedSchedule[i].motorDuration;
-  }
+    // start times for the two feeding windows
+    time_t morningStart = midnight + doorOpenTime  - minutesBeforeDoor * 60;
+    time_t eveningStart = midnight + doorCloseTime - minutesBeforeDoor * 60;
 
-  // Debug output
-  Serial.println("\n--- Corrected Schedule ---");
-  Serial.printf("Door Open:  %s (Feedings start at %s)\n",
-    getTimeString(midnight + doorOpenTime).c_str(),
-    getTimeString(morningStart).c_str());
-    
-  Serial.printf("Door Close: %s (Feedings start at %s)\n",
-    getTimeString(midnight + doorCloseTime).c_str(),
-    getTimeString(eveningStart).c_str());
-
-  for (int i = 0; i < MAX_EVENTS; i++) {
-    if (feedSchedule[i].triggerTime != 0) {
-      Serial.printf("Event %02d: %s | Sound:%ds | Motor:%ds\n",
-        i,
-        getTimeString(feedSchedule[i].triggerTime).c_str(),
-        feedSchedule[i].soundDuration,
-        feedSchedule[i].motorDuration);
+    // ---------- morning feedings ----------
+    unsigned long remainingSeconds = totalFeedSeconds;
+    for (size_t i = 0; i < numSmallFeedings && i < feedSchedule.size(); ++i) {
+        feedSchedule[i].triggerTime   = morningStart + i * 60;
+        feedSchedule[i].soundDuration = soundBeforeMotor;
+        feedSchedule[i].motorDuration = (i == numSmallFeedings - 1)
+                                        ? remainingSeconds
+                                        : smallFeedSeconds;
+        remainingSeconds -= feedSchedule[i].motorDuration;
     }
-  }
-}
 
-void debugPrintSchedule() {
-  for (int i = 0; i < MAX_EVENTS; i++) {
-    if (feedSchedule[i].triggerTime == 0) continue;
-    Serial.printf("Event %d: Time=%s, Sound=%lus, Motor=%lus, Completed=%d\n",
-                 i,
-                 getTimeString(feedSchedule[i].triggerTime).c_str(),
-                 feedSchedule[i].soundDuration,
-                 feedSchedule[i].motorDuration,
-                 feedSchedule[i].completed);
-  }
+    // ---------- evening feedings ----------
+    remainingSeconds = totalFeedSeconds;
+    for (size_t i = numSmallFeedings; i < numSmallFeedings * 2 && i < feedSchedule.size(); ++i)
+    {
+        size_t idx = i - numSmallFeedings;          // 0 … numSmallFeedings-1
+        feedSchedule[i].triggerTime   = eveningStart + idx * 60;
+        feedSchedule[i].soundDuration = soundBeforeMotor;
+        feedSchedule[i].motorDuration = (idx == numSmallFeedings - 1)
+                                        ? remainingSeconds
+                                        : smallFeedSeconds;
+        remainingSeconds -= feedSchedule[i].motorDuration;
+    }
 }
 
 void syncTimeDaily() {
@@ -557,12 +487,13 @@ void syncTimeDaily() {
 }
 
 void checkSchedule() {
+  if (paused || !systemEnabled) return; 
   time_t now;
   time(&now); // Get current time
   
   // Check for new events
   if (currentEvent == -1) {
-    for (int i = 0; i < MAX_EVENTS; i++) {
+    for (size_t i = 0; i < feedSchedule.size(); ++i) {
       if (feedSchedule[i].triggerTime != 0 && 
           !feedSchedule[i].completed && 
           now >= feedSchedule[i].triggerTime) {
@@ -570,7 +501,7 @@ void checkSchedule() {
         feedSchedule[i].completed = true;
         startSound();
         time(&soundStartTime);
-        logEvent("Starting event " + String(i));
+        logEventFmt("Starting event %d", i);
         break;
       }
     }
@@ -599,7 +530,7 @@ void startMotor() {
   digitalWrite(motor_IN1, HIGH);
   digitalWrite(motor_IN2, LOW);
   motorRunning = true;
-  time(&motorStartTime);  // Keep using time() instead of millis()
+  time(&motorStartTime);            // Keep using time() instead of millis()
   events.send("motor_state", "on", millis());
 }
 
@@ -611,20 +542,26 @@ void stopMotor() {
 }
 
 void startSound() {
-  digitalWrite(speaker_IN3, HIGH);
-  digitalWrite(speaker_IN4, LOW);
-  analogWrite(speaker_ENB, 128);
+  if (soundPlaying) return;
+
+  // initialise DAC once
+  static bool dacReady = false;
+  if (!dacReady) {
+    dac_output_enable(DAC_CHANNEL_1);   // GPIO 25 == DAC_CHANNEL_1
+    dacReady = true;
+  }
+
+  dacWrite(SPEAKER_PIN, 128);
   soundPlaying = true;
-  events.send("sound_state", soundPlaying ? "on" : "off", millis());
-  time(&soundStartTime); // Now uses correct type
+  events.send("on", "sound_state", millis());
+  time(&soundStartTime);
 }
 
 void stopSound() {
-  digitalWrite(speaker_IN3, LOW);
-  digitalWrite(speaker_IN4, LOW);
-  analogWrite(speaker_ENB, 0);
-  events.send("sound_state", soundPlaying ? "on" : "off", millis());
+  if (!soundPlaying) return;
+  dacWrite(SPEAKER_PIN, 0);
   soundPlaying = false;
+  events.send("off", "sound_state", millis());
 }
 
 bool validateTimeSettings() {
@@ -656,6 +593,15 @@ bool validateTimeSettings() {
   return true; // Everything was valid
 }
 
+void speakerTest() {
+  Serial.println("--- Speaker test ---");
+  for (int i = 0; i < 5; i++) {
+    dacWrite(SPEAKER_PIN, 128);  // half-scale
+    delay(1000);
+    dacWrite(SPEAKER_PIN, 0);    // off
+    delay(1000);
+  }
+}
 void saveConfig() {
   preferences.putULong("doorOpen", doorOpenTime);
   preferences.putULong("doorClose", doorCloseTime);
@@ -708,12 +654,41 @@ void printTimeDebug(const char* context) {
 void setup() {
   Serial.begin(115200);
   
+  //  WIFI CONNECTION
+
+    // --- static IP (optional) ---
+  IPAddress local_IP(192, 168, 68, 210);   // choose yours
+  IPAddress gateway(192, 168, 68, 1);
+  IPAddress subnet(255, 255, 255, 0);
+  IPAddress dns(192, 168, 68, 1);
+
+  WiFi.mode(WIFI_STA);
+  WiFi.config(local_IP, gateway, subnet, dns);   // comment out if you prefer DHCP
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  Serial.print("Connecting WiFi");
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 15000) {
+    Serial.print('.');
+    delay(500);
+  }
+
+  if (WiFi.status() == WL_CONNECTED) {
+    Serial.print("\nWiFi connected  IP: ");
+    Serial.println(WiFi.localIP());
+  } else {
+    Serial.println("\nWiFi failed; entering AP mode for rescue.");
+    WiFi.softAP("DuckFeeder-Setup", "12345678");
+    Serial.print("AP IP: ");
+    Serial.println(WiFi.softAPIP());
+  }
+
   // Initialize hardware
   pinMode(motor_IN1, OUTPUT);
   pinMode(motor_IN2, OUTPUT);
-  pinMode(speaker_IN3, OUTPUT);
-  pinMode(speaker_IN4, OUTPUT);
-  pinMode(speaker_ENB, OUTPUT);
+
+  pinMode(SPEAKER_PIN, OUTPUT);   // not strictly needed, but harmless
+
   pinMode(buttonPin, INPUT_PULLUP);
   
   // Initialize preferences and load settings
@@ -732,14 +707,21 @@ void setup() {
   // Initialize WiFi
   WiFi.mode(WIFI_STA);
   
-  // Initialize WiFiManager
-  WifiManager.startBackgroundTask();
-  WifiManager.fallbackToSoftAp(true);
-  WifiManager.attachWebServer(&webServer);
-  WifiManager.attachUI();
+  // // Initialize WiFiManager deactivated
+  // WifiManager.startBackgroundTask();
+  // WifiManager.fallbackToSoftAp(true);
+  // WifiManager.attachWebServer(&webServer);
+  // WifiManager.attachUI();
 
   
   // Web server routes
+webServer.on("/beep", HTTP_GET, [](AsyncWebServerRequest *request){
+  dacWrite(SPEAKER_PIN, 128);
+  delay(200);
+  dacWrite(SPEAKER_PIN, 0);
+  request->send(200, "text/plain", "beep sent");
+});
+
   webServer.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
     request->send(200, "text/html", index_html, processor);
   });
@@ -771,7 +753,7 @@ void setup() {
         
         minutesBeforeDoor = numSmallFeedings + 1;
         
-        calculateFeedSchedule();
+        
         saveConfig();
         
         printTimeDebug("After settings save");
@@ -808,7 +790,7 @@ void setup() {
         
         minutesBeforeDoor = numSmallFeedings + 1;
         
-        calculateFeedSchedule();
+       
         saveConfig();
         
         // Calculate time difference using POSIX time
@@ -826,33 +808,25 @@ void setup() {
 
 
   webServer.on("/calculateschedule", HTTP_GET, [](AsyncWebServerRequest *request){
+    built = false; 
     calculateFeedSchedule();
     request->send(200, "text/plain", getScheduleString());
   });
   
-webServer.on("/manualsound", HTTP_GET, [](AsyncWebServerRequest *request){
-  if (request->hasParam("seconds")) {
-    unsigned long seconds = request->getParam("seconds")->value().toInt();
-    startSound();
-    soundStartTime = time(nullptr);
-    runDuration = seconds;
-    request->send(200, "text/plain", "Sound playing for " + String(seconds) + " seconds");
-  }
-});
 
-webServer.on("/manualsound", HTTP_GET, [](AsyncWebServerRequest *request){
-  if (request->hasParam("seconds")) {
-    startSound();
-    request->send(200, "text/plain", "Sound started");
-  }
-});
-  
-  webServer.on("/togglesystem", HTTP_GET, [](AsyncWebServerRequest *request){
-    systemEnabled = !systemEnabled;
-    saveConfig();
-    request->send(200, "text/plain", systemEnabled ? "on" : "off");
+  webServer.on("/manualsound", HTTP_GET, [](AsyncWebServerRequest *request){
+    if (request->hasParam("seconds")) {
+      startSound();
+      request->send(200, "text/plain", "Sound started");
+    }
   });
-  
+    
+  webServer.on("/pause", HTTP_GET, [](AsyncWebServerRequest *request){
+    paused = !paused;
+    logEvent(paused ? "System PAUSED" : "System RESUMED");
+    request->send(200, "text/plain", paused ? "paused" : "running");
+  });
+
   webServer.on("/resetwifi", HTTP_GET, [](AsyncWebServerRequest *request){
     WiFi.disconnect(true);
     request->send(200, "text/plain", "WiFi settings cleared. Restarting...");
@@ -864,6 +838,8 @@ webServer.on("/manualsound", HTTP_GET, [](AsyncWebServerRequest *request){
     webServer.begin();
     logEvent("HTTP server started");
 
+    ElegantOTA.begin(&webServer);   // works with your existing AsyncWebServer
+
     events.onConnect([](AsyncEventSourceClient *client) {
       if (client->lastId()) {
         Serial.printf("Client reconnected! Last ID: %s\n", client->lastId());
@@ -874,7 +850,7 @@ webServer.on("/manualsound", HTTP_GET, [](AsyncWebServerRequest *request){
 
 
     if(WiFi.status() == WL_CONNECTED) {
-      if (MDNS.begin("duckfeederdev")) { // Name your device
+      if (MDNS.begin("duckfeeder")) { // Name your device
         Serial.println("mDNS started: http://duckfeeder.local");
       }
    syncTimeDaily(); // Initial sync of time (once daily)
@@ -889,8 +865,10 @@ void loop() {
   time_t now;
   time(&now);
 
+  ElegantOTA.loop();
+
   static unsigned long lastPrint = 0;
-  if(millis() - lastPrint > 10000) {
+  if(millis() - lastPrint > 60000) {
     printCurrentTime();
     lastPrint = millis();
   }
